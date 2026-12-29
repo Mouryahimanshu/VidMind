@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 import streamlit as st
 from dotenv import load_dotenv
-from engine import Index, fetch, generate as engine_generate, parse_quiz, passages, stamp, video_id
+from engine import CaptionError, caption_rows, Index, fetch, generate as engine_generate, parse_quiz, passages, stamp, video_id
 
 
 multi = Path(__file__).with_name("providers.py").is_file()
@@ -725,6 +725,32 @@ if workspace == "Research studio":
 header = st.container()
 left, right = st.columns([0.9, 1.4], gap="large")
 
+def transcript_input(token):
+    upload = st.file_uploader(
+        "Upload captions (.srt, .vtt, .txt)", type=["srt", "vtt", "txt"], key="file_" + token
+    )
+    text = st.text_area(
+        "Transcript", height=150, max_chars=400000, key="text_" + token,
+        placeholder="Paste transcript text here. Timestamps are optional.",
+    )
+    return upload, text
+
+
+def import_transcript(upload, text, vid, mode):
+    if upload is not None:
+        if text.strip():
+            raise ValueError("Use either a file or pasted text. Clear one and try again.")
+        if upload.size > 2_000_000:
+            raise ValueError("Choose a subtitle file under 2 MB.")
+        try:
+            text = upload.getvalue().decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise ValueError("Save the file as UTF-8 and upload it again.") from None
+    rows = caption_rows(text, upload.name if upload is not None else "")
+    title = "YouTube · imported captions" if vid else "Imported transcript"
+    open_lecture(title, vid, passages(rows, 320), mode)
+
+
 with left:
     with st.container(border=True):
         st.subheader("🎬 Lecture source")
@@ -734,36 +760,55 @@ with left:
             first = st.selectbox(
                 "Preferred captions", ["Hindi", "English"], help="Falls back to another available track."
             )
-        elif source == "Paste text":
-            raw = st.text_area("Transcript", height=180, max_chars=400000)
+            if os.getenv("SUPADATA_API_KEY", "").strip():
+                st.caption("If YouTube blocks this request, Supadata receives the video URL and language. Credits may apply.")
+        else:
+            upload, raw = transcript_input("standalone")
         mode = st.selectbox("Search method", ["Local · keyword", "Hybrid · FAISS + keyword"])
         if mode.startswith("Hybrid"):
             st.caption("Requires the optional semantic packages and a first-run model download.")
         action = "Fetch video and transcript" if source == "YouTube" else "Open lecture"
         if st.button(action, type="primary", use_container_width=True):
+            s.pop("caption_issue", None)
             try:
                 with st.spinner("Preparing passages…"):
                     if source == "YouTube":
                         vid = video_id(url)
                         lang, rows = fetch(vid, "hi" if first == "Hindi" else "en")
                         open_lecture(f"YouTube · {lang}", vid, passages(rows), mode)
-                    elif source == "Paste text":
-                        if not raw.strip():
-                            raise ValueError("Please paste a transcript first.")
-                        open_lecture(
-                            "Pasted transcript",
-                            None,
-                            passages([(None, x) for x in raw.splitlines()], 320),
-                            mode,
-                        )
+                    else:
+                        import_transcript(upload, raw, None, mode)
+            except CaptionError as exc:
+                s.caption_issue = (url, vid, str(exc))
             except ImportError:
-                st.error("Install requirements-semantic.txt or choose Local search.")
+                st.error("A dependency is missing. For Hybrid search, install requirements-semantic.txt.")
             except ValueError as exc:
                 st.error(str(exc)[:180])
             except Exception as exc:
-                st.error(
-                    f"Could not open lecture ({type(exc).__name__}). Try Local search or paste captions."
-                )
+                st.error(f"Could not open lecture ({type(exc).__name__}). Try importing the transcript.")
+
+        # Keep recovery visible across widget reruns without repeating a network request.
+        issue = s.get("caption_issue")
+        if source == "YouTube" and issue and issue[0] == url:
+            _, linked_id, reason = issue
+            st.warning(reason)
+            if s.index is not None:
+                st.info("Your previous lecture stays open until you import the new transcript.")
+            st.link_button("Open video on YouTube", f"https://www.youtube.com/watch?v={linked_id}")
+            st.caption("Expand the video description and select Show transcript if available. "
+                       "Copy the text with timestamps to keep clickable links, or upload subtitles.")
+            file, pasted = transcript_input(linked_id)
+            if st.button("Use these captions", type="primary", use_container_width=True):
+                try:
+                    import_transcript(file, pasted, linked_id, mode)
+                except ImportError:
+                    st.error("Install requirements-semantic.txt or choose Local search.")
+                except ValueError as exc:
+                    st.error(str(exc)[:180])
+                else:
+                    s.pop("caption_issue", None)
+                    st.rerun()
+
 
 with header:
     idx = s.index
@@ -791,10 +836,10 @@ def label(i):
 
 
 def show_passage(i):
-    if base:
+    if base and docs[i][0] is not None:
         st.link_button(f"▶  {stamp(docs[i][0])}   ·   Passage {i+1}", f"{base}&t={int(docs[i][0])}s")
     else:
-        st.caption(f"PASSAGE {i+1:02}")
+        st.caption(f"PASSAGE {i+1:02}  {stamp(docs[i][0])}")
     st.text(docs[i][1])
 
 

@@ -25,7 +25,7 @@ def semantic(rows, encoder):
     for j, (t, text) in enumerate(rows[1:], 1):
         start, previous = out[-1]
         if (vectors[j-1] @ vectors[j] >= .46 and len(previous)+len(text)<600
-                and (t is None or t-start < 65)):
+                and (t is None or (start is not None and t-start < 65))):
             out[-1] = (start, previous+' '+text)
         else:
             out.append((t, text))

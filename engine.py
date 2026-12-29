@@ -1,5 +1,7 @@
 """Transcript ingestion, retrieval and grounded study tasks."""
 import json
+import os
+from html import unescape
 import re
 from urllib.parse import urlsplit, parse_qs
 
@@ -33,27 +35,141 @@ def stamp(seconds):
     return f'{m//60}:{m%60:02}:{s:02}' if m >= 60 else f'{m:02}:{s:02}'
 
 
+class CaptionError(ValueError):
+    """Safe to display without exposing network or API details."""
+
+
+def _backup_captions(vid, first, key):
+    """Optional, existing captions only. Never forward cookies or the AI provider key."""
+    import httpx
+
+    try:
+        response = httpx.get(
+            "https://api.supadata.ai/v1/transcript",
+            params={"url": f"https://www.youtube.com/watch?v={vid}", "lang": first,
+                    "mode": "native", "text": "false"},
+            headers={"x-api-key": key}, follow_redirects=False, timeout=20,
+        )
+        if response.status_code in (401, 403):
+            raise CaptionError("Supadata rejected the backup key. Check SUPADATA_API_KEY.")
+        if response.status_code in (402, 429):
+            raise CaptionError("Supadata reached a usage or rate limit.")
+        if response.status_code != 200:
+            raise CaptionError("The backup service could not return captions.")
+        payload = response.json()
+        chunks = payload.get("content") if isinstance(payload, dict) else None
+        if not isinstance(chunks, list) or not chunks:
+            raise CaptionError("The backup service returned no captions.")
+        rows = []
+        for chunk in chunks:
+            if not isinstance(chunk, dict):
+                raise CaptionError("Invalid caption data from the backup service.")
+            offset, text = chunk.get("offset"), chunk.get("text")
+            if (type(offset) not in (int, float) or not 0 <= offset <= 1e12
+                    or not isinstance(text, str)):
+                raise CaptionError("Invalid caption data from the backup service.")
+            if text.strip():
+                rows.append((offset / 1000, text.strip()))
+        if not rows:
+            raise CaptionError("The backup service returned empty captions.")
+        language = payload.get("lang")
+        if not isinstance(language, str) or not re.fullmatch(r"[A-Za-z-]{2,20}", language):
+            language = "captions"
+        return f"{language} · Supadata", rows
+    except CaptionError:
+        raise
+    except (httpx.HTTPError, ValueError):
+        raise CaptionError("The backup service did not return usable captions.") from None
+
+
 def fetch(vid, first):
-    from youtube_transcript_api import YouTubeTranscriptApi
-    from youtube_transcript_api import NoTranscriptFound, TranscriptsDisabled
-    from requests import Session
+    from youtube_transcript_api import (
+        YouTubeTranscriptApi, NoTranscriptFound, TranscriptsDisabled, RequestBlocked,
+        CouldNotRetrieveTranscript,
+    )
+    from requests import Session, RequestException
 
     class TimedSession(Session):
         def request(self, *args, **kwargs):
             kwargs['timeout'] = (5, 18)
             return super().request(*args, **kwargs)
 
+    vid = video_id(vid)
     try:
         with TimedSession() as http:
             tracks = list(YouTubeTranscriptApi(http_client=http).list(vid))
             if not tracks:
-                raise ValueError('No captions found. Paste a transcript instead.')
+                raise CaptionError('No caption tracks were found for this video.')
             order = [first, 'en', 'hi']
             track = min(tracks, key=lambda t: next(
                 (i for i, lang in enumerate(order) if t.language_code.split('-')[0] == lang), 3))
-            return track.language, [(x.start, x.text) for x in track.fetch()]
-    except (TranscriptsDisabled, NoTranscriptFound) as exc:
-        raise ValueError('Captions unavailable. Paste a transcript instead.') from exc
+            rows = [(x.start, x.text) for x in track.fetch() if x.text.strip()]
+            if not rows:
+                raise CaptionError('The selected caption track is empty.')
+            return track.language, rows
+    except RequestBlocked:
+        # IpBlocked is a subclass. Repeated attempts from the same server rarely help.
+        message = "YouTube blocked this server’s caption request."
+        key = os.getenv("SUPADATA_API_KEY", "").strip()
+        if key:
+            try:
+                return _backup_captions(vid, first, key)
+            except CaptionError as exc:
+                raise CaptionError(f"{message} {exc}") from None
+        raise CaptionError(message) from None
+    except (TranscriptsDisabled, NoTranscriptFound):
+        raise CaptionError("YouTube has no accessible captions for this video.") from None
+    except (CouldNotRetrieveTranscript, RequestException):
+        raise CaptionError("VidMind could not retrieve captions for this video.") from None
+
+
+# Accept copied YouTube timestamps, SRT, WebVTT and ordinary text.
+_TIME = r"(?:[0-9]{1,3}:)?[0-9]{1,3}:[0-5][0-9](?:[.,][0-9]{1,3})?"
+_CUE = re.compile(rf"^({_TIME})\s*-->\s*{_TIME}(?:\s+.*)?$")
+_MARK = re.compile(rf"^\[?({_TIME})\]?(?:\s+|$)(.*)$")
+
+
+def _seconds(value):
+    result = 0
+    for field in value.replace(",", ".").split(":"):
+        result = 60 * result + float(field)
+    return result
+
+
+def caption_rows(text, filename=""):
+    if len(text) > 400000:
+        raise ValueError("Please split the transcript into parts of up to 400,000 characters.")
+    text = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text or "\x00" in text:
+        raise ValueError("Paste transcript text or choose a UTF-8 subtitle file.")
+    rows = []
+    lines = [line.strip() for line in text.splitlines()]
+    if (filename.lower().endswith((".srt", ".vtt")) or text.startswith("WEBVTT")
+            or any(_CUE.match(line) for line in lines)):
+        for block in re.split(r"\n[ \t]*\n+", text):
+            cue = block.strip().splitlines()
+            if not cue or cue[0].startswith(("WEBVTT", "NOTE ", "STYLE", "REGION")):
+                continue
+            for i, line in enumerate(cue[:2]):  # optional cue ID
+                match = _CUE.fullmatch(line.strip())
+                if match:
+                    body = " ".join(cue[i + 1:])
+                    body = unescape(re.sub(r"<[^>\n]{1,150}>", "", body)).strip()
+                    if body:
+                        rows.append((_seconds(match[1]), body))
+                    break
+    else:
+        start = None
+        for line in lines:
+            match = _MARK.match(line)
+            if match:
+                start = _seconds(match[1])
+                line = match[2].strip()
+            if line:
+                rows.append((start, line))
+    if not rows:
+        raise ValueError("No readable captions found. Check the file or paste the transcript.")
+    return rows
 
 
 def passages(rows, limit=520):
@@ -63,6 +179,7 @@ def passages(rows, limit=520):
         for i in range(0, len(text), limit):
             part = text[i:i+limit]
             if buf and (len(buf)+len(part)+1 > limit or
+                        (start is None and t is not None) or
                         (t is not None and start is not None and t-start >= 45)):
                 result.append((start, buf))
                 buf = ''

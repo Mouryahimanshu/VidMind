@@ -1,3 +1,4 @@
+import os
 import html
 import json
 import tempfile
@@ -7,7 +8,7 @@ from pathlib import Path
 import streamlit as st
 from providers import PROVIDERS, ProviderError
 from agents import Corpus, TASKS, workflow
-from engine import fetch, passages, stamp, video_id
+from engine import CaptionError, caption_rows, fetch, passages, stamp, video_id
 
 
 @st.cache_resource
@@ -130,6 +131,8 @@ def library():
     if kind=='YouTube URL':
         url=st.text_input('Video link or ID')
         lang=st.selectbox('Preferred caption language',['hi','en'])
+        if os.getenv("SUPADATA_API_KEY", "").strip():
+            st.caption("If YouTube blocks this request, Supadata receives the video URL and language. Credits may apply.")
     elif kind=='Text transcript':
         title=st.text_input('Lecture title')
         body=st.text_area('Lecture text',max_chars=300000)
@@ -142,10 +145,14 @@ def library():
             elif kind=='Text transcript':
                 if not title.strip():
                     raise ValueError('Enter a title.')
-                add_source(title.strip(),None,passages([(None,body)],210))
+                add_source(title.strip(),None,passages(caption_rows(body),210))
             else:
+                if s.index is None:
+                    raise ValueError('Open a lecture in Lecture studio first.')
                 add_source(s.vid or s.title,s.vid,s.index.docs)
             st.rerun()
+        except CaptionError as exc:
+            st.warning(f"{exc} Choose Text transcript or import captions in Lecture studio and add Current lecture.")
         except ValueError as exc:
             st.error(str(exc)[:180])
         except Exception as exc:
