@@ -1,5 +1,3 @@
-"""VidMind Streamlit frontend. Run with python -m streamlit run app.py."""
-
 from html import escape
 import json
 import os
@@ -11,8 +9,7 @@ import streamlit as st
 from dotenv import load_dotenv
 from engine import Index, fetch, generate as engine_generate, parse_quiz, passages, stamp, video_id
 
-# The original Groq edition and the multi-provider edition use different
-# generate() and studio() signatures. Keep both project layouts usable.
+
 multi = Path(__file__).with_name("providers.py").is_file()
 if multi:
     from providers import PROVIDERS, Tutor, ProviderError, default_provider
@@ -501,7 +498,7 @@ def credential_store():
         or urlsplit(url).hostname not in local
         or getattr(st.context, "ip_address", None) not in local | {None}
     ):
-        return None, "Use VidMind on localhost to remember keys."
+        return None
     try:
         if sys.platform == "win32":
             from keyring.backends.Windows import WinVaultKeyring
@@ -516,24 +513,34 @@ def credential_store():
             from keyring.backends.SecretService import Keyring
 
             vault = Keyring()
-        return vault, ""
-    except ImportError:
-        return None, "Install keyring to save API keys."
+        return vault
     except Exception:
-        return None, "System credential storage is unavailable. You can still use a session key."
+        return None
 
 
-def change_saved_key(name, save):
-    vault, message = credential_store()
-    if not vault:
-        s.key_notice = ("warning", message)
+def change_saved_key(name, save, session_only):
+    value = s.get("secret_" + name, "").strip()
+    if save and not value:
+        return
+    # Keep saved values separate from password widgets and scoped to this session.
+    if session_only:
+        if save:
+            s["session_key_" + name] = value
+            message = f"{name} key saved for this session."
+        else:
+            s.pop("session_key_" + name, None)
+            message = f"{name} key removed from this session."
+        clear_key(name)
+        s.key_notice = ("success", message)
+        return
+
+    vault = credential_store()
+    if vault is None:
+        s.key_notice = ("warning", "System credential storage is unavailable.")
         return
     service = "VidMind/" + name
     try:
         if save:
-            value = s.get("secret_" + name, "").strip()
-            if not value:
-                return
             vault.set_password(service, name, value)
             if vault.get_password(service, name) != value:
                 raise RuntimeError()
@@ -584,14 +591,14 @@ with st.sidebar:
         key="model_" + provider,
         help="Choose a preset or enter a model ID and press Enter.",
     )
-    vault, vault_message = credential_store()
-    saved = ""
+    saved = s.get("session_key_" + provider, "")
+    vault = None if saved else credential_store()
     if vault is not None:
         try:
             saved = vault.get_password("VidMind/" + provider, provider) or ""
         except Exception:
             vault = None
-            vault_message = "System credential storage is unavailable. You can still use a session key."
+    session_only = vault is None
     typed = st.text_input(
         f"{provider} API key",
         type="password",
@@ -613,21 +620,24 @@ with st.sidebar:
             "Update saved API key" if saved else "Save API key",
             key=f"save_api_{provider}",
             on_click=change_saved_key,
-            args=(provider, True),
-            disabled=vault is None,
+            args=(provider, True, session_only),
             use_container_width=True,
-            help="Remember this provider key in your computer's credential manager for future sessions.",
+            help=(
+                "Keep this key in this session until you refresh or forget it."
+                if session_only else "Remember this key in your computer's credential manager."
+            ),
         )
-        if vault_message:
-            st.caption(vault_message)
+        if session_only:
+            st.caption("This key will stay in this session only. Refreshing clears it.")
     if saved:
         if not typed:
-            st.caption(f"Using saved {provider} key.")
+            scope = "for this session" if session_only else "on this computer"
+            st.caption(f"Using the {provider} key saved {scope}.")
         st.button(
             "Forget saved key",
             key=f"forget_api_{provider}",
             on_click=change_saved_key,
-            args=(provider, False),
+            args=(provider, False, session_only),
             use_container_width=True,
             help="Remove this provider's saved key and clear the typed key. Environment keys are unchanged.",
         )
@@ -637,7 +647,10 @@ with st.sidebar:
     ai = st.toggle("Use AI", value=ready, disabled=not ready, key=f"ai_{provider}_{ready}")
     tutor = Tutor(provider, secret, model.strip()) if ai and ready else None
     if secret:
-        test_col, clear_col = st.columns(2)
+        if typed:
+            test_col, clear_col = st.columns(2)
+        else:
+            test_col = st
         if test_col.button(
             "Test connection",
             disabled=not tutor,
@@ -652,14 +665,14 @@ with st.sidebar:
                 st.error(f"{provider} · {exc}")
             except Exception:
                 st.error("Connection failed. Check the selected model and API key.")
-        clear_col.button(
-            "Clear API key",
-            disabled=not typed,
-            on_click=clear_key,
-            args=(provider,),
-            use_container_width=True,
-            help="Clear only the typed key. Any saved or environment key will be used again.",
-        )
+        if typed:
+            clear_col.button(
+                "Clear API key",
+                on_click=clear_key,
+                args=(provider,),
+                use_container_width=True,
+                help="Clear only the typed key. Any saved or environment key will be used again.",
+            )
     if tutor:
         st.success(f"AI enabled · {provider}")
         st.text(tutor.model)
@@ -676,7 +689,7 @@ with st.sidebar:
     k = st.slider("Passages per question", 2, 10, 5)
     st.divider()
 
-    st.caption("Keys are session-only unless you save them. Download your work before refreshing.")
+    st.caption("Download your work before refreshing. Refreshing clears session keys.")
 
 # Start without a demonstration transcript. Keep real lectures on reruns.
 if "index" not in s or s.get("title") == "Sample · How RAG works":
