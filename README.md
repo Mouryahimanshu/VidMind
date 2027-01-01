@@ -1,29 +1,145 @@
-# VidMind · AI Learning Studio
+<h1 align="center"><a href="https://vidmind-ai.streamlit.app/">
+  <img src="docs/images/vidmind.png" width="100%" alt="VidMind · AI Learning Studio — Find the moment that answers your question. Open the live app.">
+</a></h1>
 
-**Find the moment a lecturer explains a concept, check the source and quiz yourself.**
+<p align="center">
+  <strong><a href="https://vidmind-ai.streamlit.app/">Open the live app</a></strong>
+  &nbsp; · &nbsp; <a href="#try-it-without-an-api-key">Try the demo</a>
+  &nbsp; · &nbsp; <a href="#inside-the-retrieval-pipeline">Architecture</a>
+  &nbsp; · &nbsp; <a href="#retrieval-results">Results</a>
+  &nbsp; · &nbsp; <a href="#run-locally">Run locally</a>
+</p>
 
-VidMind is a Python and Streamlit app for studying YouTube lectures and transcripts. Search locally without an API key, or connect an AI provider to generate answers with passage references in English, Hindi or Hinglish.
+**VidMind** turns YouTube captions and transcripts into a searchable study workspace. Ask a question, inspect the passage that answers it, then use the same material to make revision notes or a practice quiz.
 
-[Quick start](#quick-start) · [Try it without a key](#try-it-without-a-key) · [AI setup](#ai-setup) · [Study workflows](#study-workflows) · [How retrieval works](#how-retrieval-works) · [Optional packages](#optional-packages) · [Evaluation](#evaluation) · [Troubleshooting](#troubleshooting)
+Built with **Python, Streamlit and LangGraph**, VidMind supports retrieval-augmented generation (RAG) in English, Hindi and Hinglish. You can also search, collect excerpts and practise recall **without an API key**.
 
-| Workspace | Without an API key | With AI enabled |
+[![Lecture studio showing a five-passage transcript and the first match for a question about hybrid retrieval at 02:30](docs/images/lecture-studio.png)](https://vidmind-ai.streamlit.app/)
+
+<p align="center"><em>Lecture studio · The top match is passage 4 at 02:30. The matching excerpt appears beside the lecture source.</em></p>
+
+## Try it without an API key
+
+1. Open [vidmind-ai.streamlit.app](https://vidmind-ai.streamlit.app/). In **Lecture studio**, leave **Use AI** off and choose **Paste text**.
+2. Copy the five lines below. Keep **Local · keyword** selected and click **Open lecture**.
+
+```text
+00:00 A search engine starts with a question and a collection of passages. The goal is to find the passage that helps answer the question.
+00:50 Keyword search is useful for exact terms, such as a function name or an error code.
+01:40 Semantic search compares embeddings. It can match related ideas even when the words differ.
+02:30 Hybrid retrieval combines keyword and semantic scores. It can find exact terms and related ideas in the same search.
+03:20 A language model can use retrieved passages to write a response. Check each citation against the original lecture.
+```
+
+3. In **AI Chat**, ask **What does hybrid retrieval combine?** Expand **View retrieved passages**.
+
+> **Passage 4 · 02:30**  
+> Hybrid retrieval combines keyword and semantic scores. It can find exact terms and related ideas in the same search.
+
+4. Choose **Study Notes → Collect key excerpts → Download notes (PDF)**, or **Practice Quiz → Create quiz** to test your recall.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Study Notes</strong><br>
+      <sub>Check each excerpt against its timestamp.</sub><br><br>
+      <a href="docs/images/notes.png"><img src="docs/images/notes.png" width="100%" alt="Five revision excerpts with timestamps and the Download notes PDF button"></a>
+    </td>
+    <td width="50%" valign="top">
+      <strong>Practice Quiz</strong><br>
+      <sub>Choose the question count and fill in a missing term.</sub><br><br>
+      <a href="docs/images/quiz.png"><img src="docs/images/quiz.png" width="100%" alt="A five-question practice quiz with the first fill-in-the-blank exercise"></a>
+    </td>
+  </tr>
+</table>
+
+**Bring your own lecture.** Select **YouTube**, enter a link or video ID, choose a caption language and click **Fetch video and transcript**. Follow a timestamp to replay the relevant section. If YouTube blocks a cloud request, choose **Paste text** and upload a UTF-8 `.srt`, `.vtt` or `.txt` file. You can also paste the transcript directly.
+
+## Two ways to study
+
+| Workspace | Without a generation API | With AI enabled |
 | --- | --- | --- |
-| **Lecture studio** | Search one transcript, follow YouTube timestamps, collect excerpts and fill in missing words. | Ask follow-up questions, generate revision notes and take multiple-choice quizzes with explanations. |
-| **Research studio** | Search up to five sources together and see which lecture each match came from. | Compare lectures, make flashcards and concept graphs, review quiz scores, or discuss a slide alongside the transcript. |
+| **Lecture studio** | Search one transcript, inspect matching passages, collect excerpts and try missing-word questions. | Ask follow-ups with source references, generate structured notes and answer multiple-choice questions with explanations. |
+| **Research studio** | Search up to five sources at once and see which lecture each passage came from. | Compare explanations, make flashcards or a concept graph, and review quiz results in **Progress**. |
 
-## Quick start
+<details>
+<summary><strong>Explore Research studio</strong> · See the search results and try a comparison</summary>
 
-Use **Python 3.12**. Clone the repository or [download the ZIP](https://github.com/Mouryahimanshu/VidMind/archive/refs/heads/main.zip) and extract it.
+After opening the example, switch to **Research studio → Run**. Enter `hybrid retrieval` and click **Search only**. Check **Retrieved evidence** and the model call count.
+
+<img src="docs/images/research-studio.png" width="100%" alt="Research studio performing a local search for hybrid retrieval with zero model calls and expandable evidence">
+
+For a comparison, add another lecture under **Sources**, enable AI and choose **Compare**. Ask *How do the two lectures explain embeddings, and what example does each use?* Check whether both sources appear in the evidence.
+
+**Research tools** include Auto, Tutor, Compare, Notes, Quiz, Cards, Graph and Visual. Choose a teaching style such as beginner, research or GATE preparation. Export a result as Markdown or JSON before the next run.
+
+</details>
+
+<details>
+<summary><strong>Study with audio, a slide or a video frame</strong></summary>
+
+In **Research studio → Media**, record a question or upload an MP3, WAV or M4A file up to 20 MB for transcription with Groq or OpenAI. A recording fills the question field. An uploaded audio file becomes a text source.
+
+Upload a PNG or JPEG slide, or use the optional OpenCV package to extract one frame from an MP4. An image-capable model describes the selected image. The **Visual** workflow uses that description alongside transcript evidence. Video frames are selected manually.
+
+</details>
+
+## Inside the retrieval pipeline
+
+VidMind keeps retrieval separate from generation. With AI off, the ranked passages are the result. With AI on, the selected model receives excerpts to compose a response.
+
+| Stage | Lecture studio | Research studio |
+| --- | --- | --- |
+| Prepare | Group captions into numbered passages, retaining their start times. | Build a collection with a source label for each passage. |
+| Retrieve | Match character sequences with TF-IDF. Optional hybrid search combines 35% keyword similarity and 65% multilingual MiniLM similarity with FAISS. | Combine BM25 and the lecture index using reciprocal rank fusion. An optional cross-encoder reranks up to 24 candidates. A diversity penalty reduces repetition. |
+| Inspect | Display source passages beside the answer. | Show the search queries, evidence, workflow steps, elapsed time and model call count. |
+
+**How a Research studio Tutor request works**
+
+```mermaid
+flowchart TD
+    Q["Question and recent context"] --> R["Expand the query and rank passages"]
+    R --> G{"Useful evidence?"}
+    G -->|Yes| D["Draft an answer with citations"]
+    G -->|First miss| B["Broaden the search once"]
+    B --> R
+    G -->|Second miss| S["Report insufficient evidence"]
+    D --> C{"Cited IDs in retrieved passages?"}
+    C -->|Yes| V{"Model review passed?"}
+    C -->|No| H["Withhold the answer"]
+    V -->|No| H
+    V -->|Yes| A["Show the answer and sources"]
+```
+
+A valid passage number tells you where to look. It cannot prove a claim is correct. The same model drafts and reviews the answer, so open the cited passage when accuracy matters.
+
+## Retrieval results
+
+[The evaluation script](evaluate.py) ranks **eight sample passages** for six questions with a known target and three unrelated questions. It runs locally without a language model.
+
+| Check | Lecture studio | Research studio |
+| --- | ---: | ---: |
+| Correct passage ranked first | 5/6 | 6/6 |
+| Correct passage in the top five | 6/6 | 6/6 |
+| Unrelated question returned no matches | 0/3 | 0/3 |
+
+For *How does RAG work?*, Lecture studio ranked the passage on hybrid retrieval first. Research studio put the definition first. Both returned passages for all three unrelated questions, including *Who won the World Cup?*
+
+This small test measures ranking only. A useful next experiment is to tune a rejection threshold on a larger set of English and Hindi lectures, then check how often it discards a correct answer. [Read the evaluation notes](ANALYSIS.md#reproducible-retrieval-check).
+
+## Run locally
+
+Use **Python 3.12**. Clone the repository or [download the source](https://github.com/Mouryahimanshu/VidMind/archive/refs/heads/main.zip).
 
 ```sh
 git clone https://github.com/Mouryahimanshu/VidMind.git
 cd VidMind
 ```
 
-**Windows users** can double-click [Start.bat](Start.bat). It creates a virtual environment, installs the base dependencies and starts Streamlit. Later runs reuse the environment and check for dependency changes.
+On **Windows**, double-click [Start.bat](Start.bat). It creates a virtual environment on the first run and reuses it later. For a manual setup, use the commands below.
 
 <details>
-<summary>Manual setup in Windows PowerShell</summary>
+<summary>Windows · PowerShell</summary>
 
 ```powershell
 py -3.12 -m venv .venv
@@ -34,9 +150,9 @@ py -3.12 -m venv .venv
 </details>
 
 <details>
-<summary>macOS or Linux</summary>
+<summary>macOS and Linux · Terminal</summary>
 
-```bash
+```sh
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -m streamlit run app.py --server.address localhost
@@ -44,173 +160,96 @@ python3.12 -m venv .venv
 
 </details>
 
-Open the local URL shown in the terminal, usually [localhost:8501](http://localhost:8501). Keep the terminal open while studying. Press **Ctrl+C** to stop the server.
+Open [localhost:8501](http://localhost:8501) or the address shown in the terminal. On subsequent runs, only the last command is needed.
 
-## Try it without a key
+### AI providers and API keys
 
-VidMind opens with an empty lecture. In **Lecture studio**, turn **Use AI** off, choose **Paste text** and paste these three lines.
+Select a provider and model in the sidebar. Enter the matching key, choose a storage option, then enable **Use AI**. **Test connection** sends a short request to the provider. Usage charges may apply.
 
-```text
-Retrieval-augmented generation (RAG) searches a collection for relevant passages before a language model writes an answer. Timestamps help students verify the answer.
-Keyword search finds exact terms such as a variable name. Semantic search compares vectors to find related ideas even when the wording changes.
-Hybrid retrieval combines keyword and semantic scores. For example, a search for "vector search" can match the exact phrase and also find passages about embeddings.
-```
+| Provider | Local environment variable | Audio transcription |
+| --- | --- | --- |
+| [Groq](https://console.groq.com/keys) | `GROQ_API_KEY` | Yes |
+| [OpenAI](https://platform.openai.com/api-keys) | `OPENAI_API_KEY` | Yes |
+| [Claude](https://console.anthropic.com/settings/keys) | `ANTHROPIC_API_KEY` | — |
+| [Gemini](https://aistudio.google.com/apikey) | `GEMINI_API_KEY` | — |
+| [Grok](https://console.x.ai/) | `XAI_API_KEY` | — |
 
-1. Leave **Local · keyword** selected and click **Open lecture**.
-2. In **AI Chat**, ask `What is hybrid retrieval?` The first match should be passage **[2]**, beginning “Hybrid retrieval combines keyword and semantic scores.”
-3. Open **Practice Quiz** and click **Create quiz**. Fill in the missing words, select **Check answers** and expand a source passage to review a mistake.
-4. Switch to **Research studio → Run**, enter `embeddings` and select **Search only**. Inspect **Retrieved evidence** and the model call count of zero.
+- **Guest session** · A temporary key clears on refresh. The selected provider determines which key is used.
+- **Google account** · On deployments with [Google sign-in configured](GOOGLE_SETUP.md), sign in before studying and choose **Save to Google account**. VidMind encrypts keys in the user's Google Drive app-data folder. The app server can decrypt them for provider requests. Use **Manage saved key → Forget saved key** to remove one.
+- **Personal computer** · For a private local setup, copy [.env.example](.env.example) to `.env` and fill in only the keys you use. An optional OS credential store is available on localhost with `keyring` when account storage is off.
 
-**Using YouTube** · Enter a link or 11-character video ID, choose the preferred captions and click **Fetch video and transcript**. VidMind tries Hindi by default, then English and other available tracks. A playlist link loads only the specified video. The player and timestamp links require a fetched video.
-
-## AI setup
-
-Choose **AI provider** and **Model** in the sidebar, enter the matching key and enable **Use AI**. **Test connection** sends one short request without lecture data or history. API charges may apply.
-
-| Provider and key console | Environment variable | Model preset in VidMind | Audio transcription |
-| --- | --- | --- | --- |
-| [Groq](https://console.groq.com/keys) | `GROQ_API_KEY` | `openai/gpt-oss-120b` | Yes |
-| [OpenAI](https://platform.openai.com/api-keys) | `OPENAI_API_KEY` | `gpt-5.4-mini` | Yes |
-| [Claude](https://console.anthropic.com/settings/keys) | `ANTHROPIC_API_KEY` | `claude-haiku-5-5` | — |
-| [Gemini](https://aistudio.google.com/apikey) | `GEMINI_API_KEY` | `gemini-3.5-flash-lite` | — |
-| [Grok](https://console.x.ai/) | `XAI_API_KEY` | `grok-4.3` | — |
-
-The [presets](providers.py) depend on account access. Type another model ID and press Enter to override one. Groq and Grok require separate keys. The `openai/gpt-oss-120b` preset uses Groq.
+> [!IMPORTANT]
+> On the hosted demo, local search runs on the Streamlit server. For private transcripts, run VidMind on your own machine with AI off. AI requests can send selected passages, questions, recent conversation and submitted media to the chosen provider. Download your work before refreshing. Account key storage does not sync study sessions.
 
 <details>
-<summary>Remember a key or set a default model</summary>
+<summary><strong>Optional dependencies and exports</strong></summary>
 
-VidMind checks the typed key first, then the system credential store, then environment variables. **Clear API key** removes typed input. **Forget saved key** removes a stored credential.
+Run these commands in your activated project environment, then restart VidMind.
 
-- For system storage, install [keyring](#optional-packages), restart locally and select **Save API key**. This requires an available OS credential store.
-- For file configuration, copy [.env.example](.env.example) to `.env` beside `app.py`. Fill in only the keys you use and restart. Keep this plaintext file private. Existing process variables take precedence.
-- Set `VIDMIND_PROVIDER` to the preferred provider and use the matching model variable, such as `GROQ_MODEL`. Without a preference, VidMind selects the first provider in the table with an environment key, falling back to Groq.
-- Claude, Gemini and Grok also accept `CLAUDE_API_KEY`, `GOOGLE_API_KEY` and `GROK_API_KEY` respectively.
+| Feature | Command |
+| --- | --- |
+| Semantic search, FAISS and reranking | `python -m pip install -r requirements-semantic.txt` |
+| Frame extraction from MP4 | `python -m pip install -r requirements-video.txt` |
+| Local OS credential store | `python -m pip install keyring` |
+
+Select **Hybrid · FAISS + keyword** and reopen the lecture to rebuild the index. The first use downloads model weights.
+
+[Base requirements](requirements.txt) include `fpdf2` and `uharfbuzz` for PDF notes. Install a compatible font for your language, such as Noto Sans Devanagari for Hindi. You can also download the conversation as text or print the readable HTML chat to PDF.
 
 </details>
 
-## Study workflows
+<details>
+<summary><strong>Deploy to Streamlit Community Cloud</strong></summary>
 
-### Review one lecture
+1. Fork the repository. In [Community Cloud](https://share.streamlit.io/), create an app from the fork, select `main` and set the entry point to `app.py`. Choose Python 3.12.
+2. Keep [requirements.txt](requirements.txt) and [packages.txt](packages.txt) at the repository root for Python dependencies and fonts. Deploy the app and try the transcript example above.
+3. Optionally follow [Google account setup](GOOGLE_SETUP.md) for persistent keys. Use your own deployment URL in the OAuth callback. Keep all secrets out of Git. A shared server-level AI key can let visitors spend your quota.
+4. For a caption fallback, optionally set `SUPADATA_API_KEY` in Streamlit Secrets. A blocked request can then send the video URL to Supadata and use credits. Pasted transcripts work without this service.
 
-Use **Find in transcript** for a literal phrase or **AI Chat** for a question. Expand **View retrieved passages** to check citations like `[2]`. Adjust the passage count from 2 to 10 in the sidebar. The default is 5.
+</details>
 
-- **Study Notes** collects excerpts locally or generates a summary, definitions and revision questions with AI. Notes and quizzes sample up to 16 passages, so a short topic can be missed.
-- **Practice Quiz** accepts 1–20 questions. AI mode requests up to five per call and may return fewer distinct questions. Review explanations and source passages, then choose **Try again** to repeat the quiz.
-- **Downloads** include the transcript, a full text conversation with evidence, printable HTML chat and [optional PDF notes](#optional-packages). Open the HTML in a browser to print or save as PDF.
-
-### Work across lectures
-
-Research studio starts with a copy of the open lecture, if available. Under **Sources**, add a YouTube URL, named transcript or current lecture. Changing this independent collection clears the current result, discussion and frame descriptions.
-
-In **Run**, pick an agent and a teaching style, then click **Run workflow**. Styles include beginner, advanced, research, interview and GATE preparation.
-
-| Agent | Example |
-| --- | --- |
-| **Auto** or **Tutor** | “Why might keyword search miss a relevant passage?” Auto selects a task. Tutor answers directly from retrieved evidence. |
-| **Compare** | “How do these two lectures explain embeddings?” Add at least two sources. Check any warnings about missing evidence. |
-| **Notes**, **Quiz**, **Cards** or **Graph** | Focus on “ranking methods” or leave the field blank to sample up to 18 passages across the collection. |
-| **Visual** | “Which part of the diagram corresponds to the retrieval step?” Describe a frame in **Media** first. |
-
-**Progress** tracks research quiz accuracy and missed questions for the session. Export the latest result as Markdown or JSON before the next run. Research notes also have a printable HTML version.
-
-### Add audio or a slide
-
-In **Research studio → Media**, use Groq or OpenAI to transcribe a recorded question into the **Run** field. Uploading an MP3, WAV or M4A file up to 20 MB instead adds its transcript as a source without timestamps.
-
-For slides, upload a PNG or JPEG, or [install OpenCV](#optional-packages) and extract one frame from a local MP4 at a chosen second. Select an image-capable model and click **Read slide and diagram**. The **Visual** agent uses that description alongside the transcript. VidMind does not scan the entire video or automatically align slides with captions.
-
-## How retrieval works
-
-Retrieval-augmented generation (RAG) starts by splitting transcripts into numbered passages and ranking them for a question. Local search shows the matches. AI mode also sends selected passages to a model to generate an answer.
-
-| Stage | Lecture studio | Research studio |
-| --- | --- | --- |
-| Split | Up to 520 characters for captions or 320 for pasted text. Caption windows also split at 45 seconds from their start. | Direct imports use 210-character windows. Imported lectures retain their original windows. Semantic mode can merge adjacent windows. |
-| Rank | Character TF-IDF matches short text fragments. Hybrid mode combines 35% TF-IDF with 65% multilingual MiniLM similarity using FAISS. | Reciprocal rank fusion combines BM25 word matches with the lecture index. An optional cross-encoder reranks up to 24 candidates. A diversity penalty reduces repetition. |
-| Check | The prompt requests prose citations. Quiz validation checks options, answer indices and source IDs. | LangGraph coordinates evidence checks, a possible retry, citation or structure validation and review by the same model. |
-
-A focused **Tutor** request follows this path.
-
-```mermaid
-flowchart TD
-    Q["Question"] --> R["Expand query and retrieve passages"]
-    R --> G{"Useful evidence?"}
-    G -->|Yes| A["Draft an answer"]
-    G -->|First miss| B["Broaden the search"]
-    B --> R
-    G -->|Second miss| S["Report insufficient evidence"]
-    A --> C{"Valid passage IDs?"}
-    C -->|Yes| V{"Model review passed?"}
-    C -->|No| W["Withhold answer"]
-    V -->|No| W
-    V -->|Yes| D["Show answer and evidence"]
-```
-
-Tutor typically uses four model calls. **Auto** adds one for routing and a retry can add two more. Each run shows the steps, time and call count. Check the passages yourself, since the same model can overlook errors in its own answer.
-
-## Optional packages
-
-Stop the app, install only the extras you need and restart it. The commands below use PowerShell. On macOS or Linux, replace `.\.venv\Scripts\python.exe` with `.venv/bin/python`.
-
-| Feature | Install in the project environment |
-| --- | --- |
-| Hybrid search, semantic windows and reranking | `.\.venv\Scripts\python.exe -m pip install -r requirements-semantic.txt` |
-| MP4 frame extraction | `.\.venv\Scripts\python.exe -m pip install -r requirements-video.txt` |
-| Lecture notes PDF | `.\.venv\Scripts\python.exe -m pip install fpdf2 uharfbuzz` |
-| Save API keys in the system credential store | `.\.venv\Scripts\python.exe -m pip install keyring` |
-
-For lecture search, select **Hybrid · FAISS + keyword** and reopen the lecture. In Research studio, choose a semantic option under **Retrieval**. The first use downloads model weights. Both the encoder and optional reranker run on CPU.
-
-PDF export needs a supported font such as Segoe UI, Arial or DejaVu Sans. Hindi text also needs a Devanagari font such as Nirmala UI or Noto Sans Devanagari.
-
-## Data and privacy
-
-- Use VidMind on localhost. Anyone with access to a shared instance could use credentials configured on the server.
-- Pasted text and local search work without a generation API. Loading YouTube captions contacts YouTube. AI requests can include questions, selected passages, short source samples, up to two recent turns and material submitted for review. Transcription and slide reading send the chosen media to the selected provider.
-- Providers have separate conversation context and frame descriptions. Models from the same provider share context. The lecture and collection remain available when switching providers, so a new request can send excerpts to the newly selected service.
-- **Download your work before refreshing.** The app keeps study data in session memory. Opening another lecture resets its chat, notes and quiz.
-
-## Evaluation
-
-Run these checks from the project folder using the same Python environment as the app.
-
-```powershell
-.\.venv\Scripts\python.exe evaluate.py
-.\.venv\Scripts\python.exe -m unittest -v
-```
-
-[evaluate.py](evaluate.py) searches eight passages from [sample.py](sample.py) locally. Six questions have a designated target passage. Three are unrelated to the material.
-
-| Retrieval check | Lecture | Research |
-| --- | ---: | ---: |
-| Target ranked first | 5/6 | 6/6 |
-| Target in the first five | 6/6 | 6/6 |
-| Unrelated question returned no matches | 0/3 | 0/3 |
-
-For “How does RAG work?” Lecture studio ranked hybrid retrieval first. Research studio ranked the definition first. Both returned matches for all three unrelated questions. **A match alone does not show that a question is answerable.** This sample measures retrieval only. See [ANALYSIS.md](ANALYSIS.md) for the questions and proposed experiments.
-
-> **Test status** · The index, provider adapter and LangGraph checks pass in a clean Python 3.12 environment. Several Streamlit tests still expect a preloaded sample and old shortcut buttons. The full suite currently fails on those assumptions. Provider tests use simulated responses.
-
-## Troubleshooting
+<details>
+<summary><strong>Troubleshooting</strong></summary>
 
 | Symptom | What to try |
 | --- | --- |
-| Chat is disabled | Fetch a video or open pasted text first. |
-| Captions are unavailable | Choose **Paste text**. A failed fetch leaves the previous lecture open. |
-| Local results are weak | Try terms in the caption language, narrow the question or enable hybrid search. |
-| API request fails | Check credentials and access for 401/403, model ID and input for 400/404, billing for 402 and quota for 429. Lecture chat falls back to local matches. VidMind never switches providers automatically. |
-| NumPy binary incompatibility | Start from a fresh project folder and run the launcher or manual setup to isolate compiled dependencies. |
+| Chat input is disabled | Fetch a video or open a transcript first. |
+| YouTube works on localhost but returns <code>RequestBlocked</code> in the cloud | Upload captions under <strong>Paste text</strong>. Changing the language model cannot unblock YouTube's caption request. |
+| A provider request fails | Check the key, model access and quota. The lecture chat can fall back to local matches. |
+| Search misses a concept | Ask in the caption language or enable hybrid search and reopen the lecture. |
+| The PDF is missing Hindi characters | Check <code>uharfbuzz</code> and the Devanagari font on the machine running Streamlit. |
 
-## Code guide
+</details>
+
+<details>
+<summary><strong>Tests and code guide</strong></summary>
+
+Run from an activated project environment.
+
+```sh
+python -m unittest discover -v
+python evaluate.py
+```
+
+The automated tests simulate external services. Live Google sign-in and storage require the [deployment checks](GOOGLE_SETUP.md#3-verify-persistence).
 
 | File | Responsibility |
 | --- | --- |
-| [app.py](app.py) | Streamlit entry point, lecture state, chat, quizzes, exports and credential controls |
-| [engine.py](engine.py) | YouTube captions, passage boundaries, retrieval, prompts and quiz validation |
-| [studio.py](studio.py) | Source collections, media, research results and progress |
-| [agents.py](agents.py) | Multi-source ranking and the LangGraph workflow |
-| [providers.py](providers.py) | Provider settings, HTTP requests, response parsing and errors |
-| [test_app.py](test_app.py), [test_providers.py](test_providers.py), [test_studio.py](test_studio.py) | Interface, provider and workflow tests |
+| [app.py](app.py) | Streamlit interface, lecture state, chat, quizzes and PDF export |
+| [engine.py](engine.py) | Caption loading, passage boundaries, indexing and retrieval |
+| [studio.py](studio.py) | Research interface, media inputs and learning progress |
+| [agents.py](agents.py) | Multi-source ranking, LangGraph routing and evidence checks |
+| [providers.py](providers.py) | Model selection and provider requests |
+| [account_keys.py](account_keys.py) | Optional Google identity checks and encrypted key storage |
+| [sample.py](sample.py) and [evaluate.py](evaluate.py) | Sample passages and reproducible retrieval checks |
 
-Built by [Himanshu Mourya](https://github.com/Mouryahimanshu).
+</details>
+
+---
+
+<p align="center">
+  Built by <strong><a href="https://github.com/Mouryahimanshu">Himanshu Mourya</a></strong><br>
+  M.Tech · Computer Science and Information Security · NIT Calicut<br><br>
+  <strong><a href="https://vidmind-ai.streamlit.app/">Try VidMind</a></strong>
+  &nbsp; · &nbsp; <a href="https://github.com/Mouryahimanshu/VidMind/issues">Report an issue</a>
+</p>

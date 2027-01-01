@@ -2,9 +2,8 @@ import json
 import os
 import unittest
 from unittest.mock import patch
-from streamlit.testing.v1 import AppTest
 from agents import Corpus, workflow
-from test_app import button
+from test_app import button, open_sample
 
 
 def select(a,label,value):
@@ -49,7 +48,7 @@ class StudioTests(unittest.TestCase):
 
     @patch.dict(os.environ,GROQ_API_KEY='fake',VIDMIND_PROVIDER='Groq')
     def test_studio(self):
-        a=AppTest.from_file('app.py',default_timeout=25).run()
+        a=open_sample()
         select(a,'Workspace','Research studio')
         select(a,'Add a source','Text transcript')
         next(w for w in a.text_input if w.label=='Lecture title').set_value('Lecture 2')

@@ -5,10 +5,9 @@ import unittest
 from unittest.mock import patch
 
 import httpx
-from streamlit.testing.v1 import AppTest
 
 from providers import PROVIDERS, Tutor, ProviderError, default_provider
-from test_app import button
+from test_app import button, open_sample
 from test_studio import select
 
 
@@ -136,24 +135,25 @@ class AdapterTests(unittest.TestCase):
 class InterfaceTests(unittest.TestCase):
     @patch('httpx.post')
     def test_manual_key_and_local(self, post):
-        a = AppTest.from_file('app.py', default_timeout=20).run()
+        a = open_sample()
         select(a, 'AI provider', 'OpenAI')
         self.assertTrue(a.toggle[0].disabled)
-        next(x for x in a.text_input if x.label == 'OpenAI API key').set_value('test-OpenAI').run()
+        next(x for x in a.text_input if x.label == 'OpenAI API key').set_value('test-OpenAI')
+        button(a, 'Use for this session')
         post.return_value = httpx.Response(200, json=response('OpenAI', 'OK'))
         button(a, 'Test connection')
         self.assertTrue(a.success)
         self.assertNotIn('passages', str(post.call_args.kwargs['json']))
         select(a, 'AI provider', 'Grok')
         self.assertTrue(a.toggle[0].disabled)
-        button(a, 'How does RAG work?')
+        a.chat_input[0].set_value('How does RAG work?').run()
         self.assertEqual(post.call_count, 1)
         self.assertEqual(a.session_state['turns'][0]['origin'], 'Local')
 
     @patch.dict(os.environ, KEYS)
     @patch('httpx.post')
     def test_both_studios_every_provider(self, post):
-        a = AppTest.from_file('app.py', default_timeout=20).run()
+        a = open_sample()
         quiz = [dict(question='Choose', options=list('abcd'), answer=0, explanation='Why', source=1)]
         for name, host in HOSTS.items():
             with self.subTest(provider=name):
@@ -188,9 +188,9 @@ class InterfaceTests(unittest.TestCase):
     @patch('httpx.post')
     def test_quota_falls_back_to_local(self, post):
         post.return_value = httpx.Response(429, text='test-Gemini')
-        a = AppTest.from_file('app.py', default_timeout=20).run()
+        a = open_sample()
         select(a, 'AI provider', 'Gemini')
-        button(a, 'Explain hybrid retrieval')
+        a.chat_input[0].set_value('Explain hybrid retrieval').run()
         turn = a.session_state['turns'][-1]
         self.assertTrue(turn['excerpts'])
         self.assertIn('429', turn['failure'])

@@ -9,6 +9,18 @@ def button(app, text):
     assert not app.exception, app.exception
 
 
+def open_sample():
+    """The production UI starts empty. Load the fixture through the real paste form."""
+    from sample import SAMPLE
+    app = AppTest.from_file('app.py', default_timeout=25).run()
+    next(r for r in app.radio if r.label == 'Source').set_value('Paste text').run()
+    text = '\n'.join(f'{i:02}:00 {line}' for i, line in enumerate(SAMPLE))
+    app.text_area(key="text_standalone").set_value(text)
+    button(app, "Open lecture")
+    assert len(app.session_state['index'].docs) == len(SAMPLE)
+    return app
+
+
 class Tests(unittest.TestCase):
     def test_index(self):
         for path in ('youtu.be/pSVk-5WemQ0?t=2','youtube.com/shorts/pSVk-5WemQ0',
@@ -25,7 +37,7 @@ class Tests(unittest.TestCase):
 
     @patch.dict('os.environ', VIDMIND_PROVIDER='Groq', GROQ_API_KEY='')
     def test_local(self):
-        a = AppTest.from_file('app.py', default_timeout=20).run()
+        a = open_sample()
         a.chat_input[0].set_value('hybrid retrieval').run()
         self.assertEqual(a.session_state['turns'][0]['hits'][0], 5)
         button(a,'Collect key excerpts')
@@ -38,31 +50,31 @@ class Tests(unittest.TestCase):
         button(a,'Check answers')
         self.assertEqual(a.metric[0].value,'5 / 5')
         button(a,'Try again')
-        a.sidebar.radio[0].set_value('Paste text').run()
         a.text_area[0].set_value('Attention helps models use context.').run()
         button(a,'Open lecture')
         self.assertFalse(a.session_state['turns'])
         self.assertFalse(a.session_state['quiz'])
         self.assertFalse(a.session_state['notes'])
         with patch('engine.fetch', return_value=('Hindi', [(42,'यह एक उदाहरण है')])):
-            a.sidebar.radio[0].set_value('YouTube').run()
-            button(a,'Open lecture')
+            next(r for r in a.radio if r.label == 'Source').set_value('YouTube').run()
+            next(w for w in a.text_input if w.label == 'Video URL or ID').set_value('pSVk-5WemQ0')
+            button(a,'Fetch video and transcript')
             self.assertEqual(a.session_state['index'].docs[0][0],42)
         with patch('engine.fetch',side_effect=ValueError('No captions')):
-            button(a,'Open lecture')
+            button(a,'Fetch video and transcript')
             self.assertTrue(a.error)
             self.assertEqual(a.session_state['index'].docs[0][0],42)
 
     @patch.dict('os.environ', VIDMIND_PROVIDER='Groq', GROQ_API_KEY='fake')
     def test_ai(self):
-        with patch('engine.generate',return_value='From the lecture [1]') as mock:
-            a = AppTest.from_file('app.py', default_timeout=20).run()
-            button(a,'How does RAG work?')
+        with patch('providers.Tutor.complete',return_value='From the lecture [1]') as mock:
+            a = open_sample()
+            a.chat_input[0].set_value('How does RAG work?').run()
             self.assertEqual(a.session_state['turns'][0]['a'],'From the lecture [1]')
             button(a,'Generate notes')
             mock.return_value='[{"question":"Choose","options":["a","b","c","d"],"answer":0,"source":1,"explanation":"Reason"}]'
             button(a,'Create quiz')
-            a.radio[0].set_value('a').run()
+            next(r for r in a.radio if r.label == 'Choose one').set_value('a').run()
             button(a,'Check answers')
             self.assertEqual(a.metric[0].value,'1 / 1')
             mock.side_effect=TimeoutError()

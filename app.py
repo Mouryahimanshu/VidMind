@@ -4,9 +4,11 @@ import os
 import sys
 import random
 import re
+import time
 from pathlib import Path
 import streamlit as st
 from dotenv import load_dotenv
+from account_keys import AccountError, UnreadableKey, configuration, connect
 from engine import CaptionError, caption_rows, Index, fetch, generate as engine_generate, parse_quiz, passages, stamp, video_id
 
 
@@ -493,11 +495,10 @@ def credential_store():
     address = st.get_option("server.address")
     local = {"localhost", "127.0.0.1", "::1"}
     url = getattr(st.context, "url", None)
-    if address not in local and (
+    if (url and urlsplit(url).hostname not in local) or (address not in local and (
         not url
-        or urlsplit(url).hostname not in local
         or getattr(st.context, "ip_address", None) not in local | {None}
-    ):
+    )):
         return None
     try:
         if sys.platform == "win32":
@@ -518,58 +519,164 @@ def credential_store():
         return None
 
 
-def change_saved_key(name, save, session_only):
-    value = s.get("secret_" + name, "").strip()
-    if save and not value:
-        return
-    # Keep saved values separate from password widgets and scoped to this session.
-    if session_only:
-        if save:
-            s["session_key_" + name] = value
-            message = f"{name} key saved for this session."
-        else:
-            s.pop("session_key_" + name, None)
-            message = f"{name} key removed from this session."
-        clear_key(name)
-        s.key_notice = ("success", message)
-        return
-
-    vault = credential_store()
-    if vault is None:
-        s.key_notice = ("warning", "System credential storage is unavailable.")
-        return
-    service = "VidMind/" + name
+def google_account():
+    """Choose storage before rendering widgets. Never mix accounts or share a key cache."""
     try:
-        if save:
-            vault.set_password(service, name, value)
-            if vault.get_password(service, name) != value:
-                raise RuntimeError()
+        auth = st.secrets.get("auth", {})
+        keys = st.secrets.get("vidmind", {})
+    except FileNotFoundError:
+        auth, keys = {}, {}
+    has_config = bool(auth or keys)
+    signed_in = st.user.get("is_logged_in") is True
+    account = None
+    try:
+        config = configuration(auth, keys)
+        if config:
+            if signed_in:
+                account = connect(config, st.user)
+            else:
+                if st.button("Sign in with Google", type="primary", use_container_width=True):
+                    st.login()
+                    st.stop()
+                st.caption("Sign in before studying to keep API keys across visits. Signing in starts a new session.")
+    except AccountError as exc:
+        st.warning(str(exc))
+    if signed_in:
+        if account:
+            st.text(account.email)
+        if st.button("Sign out", use_container_width=True):
+            s.clear()
+            st.logout()
+            st.stop()
+    identity = account.subject if account else ("unavailable" if signed_in else "guest")
+    if s.get("_key_owner", identity) != identity:
+        s.clear()
+    s["_key_owner"] = identity
+    return account, has_config or signed_in
+
+
+def account_key(account, provider):
+    # The cache belongs only to this Streamlit session and is cleared on sign-out.
+    cache = s.setdefault("_drive_keys", {})
+    entry = cache.get(provider)
+    if entry is None or time.monotonic() - entry[0] > 60:
+        cache[provider] = (time.monotonic(), account.load(provider))
+    return cache[provider][1]
+
+
+def key_controls(provider, account, account_mode, configured):
+    temporary = "session_key_" + provider
+    account_error = unreadable = False
+    stored = ""
+    vault = None
+    if account:
+        try:
+            stored = account_key(account, provider)
+        except AccountError as exc:
+            st.warning(str(exc))
+            account_error = True
+            unreadable = isinstance(exc, UnreadableKey)
+    elif not account_mode:
+        vault = credential_store()
+        if vault is not None:
+            try:
+                stored = vault.get_password("VidMind/" + provider, provider) or ""
+            except Exception:
+                vault = None
+
+    if account_mode:
+        # Shared deployment credentials must not become a signed-in user's fallback.
+        configured = ""
+    if account and not account_error:
+        save_label = "Update Google account key" if stored else "Save to Google account"
+        st.caption("VidMind encrypts this key in its private Google Drive folder. The app can decrypt it for AI requests.")
+    elif vault is not None:
+        save_label = "Update on this computer" if stored else "Save on this computer"
+    else:
+        save_label = "Use for this session"
+        st.caption("This key will be cleared on refresh.")
+
+    # A form sends the password and the chosen button together, even on the first click.
+    with st.form("key_form_" + provider, clear_on_submit=True, border=False):
+        typed = st.text_input(
+            f"{provider} API key", type="password", key="secret_" + provider,
+            max_chars=4096, placeholder="Enter a replacement key" if stored else "Optional for local study",
+        ).strip()
+        save = st.form_submit_button(save_label, use_container_width=True)
+        once = False
+        if (account and not account_error) or vault is not None:
+            once = st.form_submit_button("Use for this session", use_container_width=True)
+    if save or once:
+        if not typed or not typed.isascii() or any(not 33 <= ord(c) <= 126 for c in typed):
+            st.warning("Enter a valid API key without spaces.")
+        elif once or (vault is None and (not account or account_error)):
+            s[temporary] = typed
+            st.success(f"{provider} key set for this session.")
+        elif account:
+            try:
+                account.save(provider, typed)
+            except AccountError as exc:
+                st.error(str(exc))
+            else:
+                s["_drive_keys"][provider] = (time.monotonic(), typed)
+                stored = typed
+                s.pop(temporary, None)
+                st.success(f"{provider} key saved to your Google account.")
         else:
-            vault.delete_password(service, name)
-        clear_key(name)
-        s.key_notice = (
-            "success",
-            f"{name} key saved on this computer." if save else f"Saved {name} key removed.",
-        )
-    except Exception:
-        s.key_notice = ("error", "Could not update the saved key. Check your system credential store.")
+            try:
+                vault.set_password("VidMind/" + provider, provider, typed)
+                if vault.get_password("VidMind/" + provider, provider) != typed:
+                    raise RuntimeError()
+                stored = typed
+                s.pop(temporary, None)
+                st.success(f"{provider} key saved on this computer.")
+            except Exception:
+                st.error("Could not save to the system credential store.")
+    st.link_button(f"Get {provider} API key", API_LINKS[provider], use_container_width=True)
+    if s.get(temporary):
+        if st.button("Clear session key", key="clear_" + provider, use_container_width=True):
+            s.pop(temporary, None)
+            st.rerun()
+        st.caption(f"Using a temporary {provider} key until this session ends.")
+    elif stored:
+        place = "Google account" if account else "computer"
+        st.caption(f"Using the {provider} key saved on your {place}.")
+    elif configured:
+        st.caption(f"{provider} key loaded from environment.")
 
-
-def clear_key(name):
-    s["secret_" + name] = ""
+    if stored or unreadable:
+        with st.expander("Manage saved key"):
+            if unreadable:
+                st.warning("Deleting this unreadable key is permanent. Try restoring the original encryption key first.")
+            st.caption("Removing a saved key does not revoke it at the provider. Other open tabs may keep using it briefly.")
+            if st.button("Forget saved key", key="forget_" + provider, use_container_width=True):
+                try:
+                    if account:
+                        account.remove(provider)
+                        s["_drive_keys"][provider] = (time.monotonic(), "")
+                    else:
+                        vault.delete_password("VidMind/" + provider, provider)
+                except AccountError as exc:
+                    st.error(str(exc))
+                except Exception:
+                    st.error("Could not remove the saved key on this computer.")
+                else:
+                    s["removed_key"] = provider
+                    st.rerun()
+    if s.pop("removed_key", None) == provider:
+        st.success(f"Saved {provider} key removed.")
+    return s.get(temporary, "") or stored or configured
 
 
 names = list(PROVIDERS) if multi else ["Groq"]
-for name in names:
-    for prefix in ("secret_", "model_"):
-        widget = prefix + name
-        if widget in s:
-            s[widget] = s[widget]
-
-
 with st.sidebar:
     st.markdown('<div class="brand">🧠 Vid<b>Mind</b></div>', unsafe_allow_html=True)
     st.caption("AI-powered learning assistant")
+    account, account_mode = google_account()
+    for name in names:
+        widget = "model_" + name
+        if widget in s:
+            s[widget] = s[widget]
     workspace = st.selectbox("Workspace", ["Lecture studio", "Research studio"])
     st.divider()
     st.subheader("🤖 AI configuration")
@@ -591,67 +698,12 @@ with st.sidebar:
         key="model_" + provider,
         help="Choose a preset or enter a model ID and press Enter.",
     )
-    saved = s.get("session_key_" + provider, "")
-    vault = None if saved else credential_store()
-    if vault is not None:
-        try:
-            saved = vault.get_password("VidMind/" + provider, provider) or ""
-        except Exception:
-            vault = None
-    session_only = vault is None
-    typed = st.text_input(
-        f"{provider} API key",
-        type="password",
-        key="secret_" + provider,
-        placeholder=(
-            "Enter a key to override the configured key"
-            if (saved or configured)
-            else "Optional for local study"
-        ),
-    ).strip()
-    st.link_button(f"Get {provider} API key", API_LINKS[provider], use_container_width=True)
-    secret = typed or saved or configured
-    notice = s.pop("key_notice", None)
-    if notice:
-        status, message = notice
-        getattr(st, status)(message)
-    if typed:
-        st.button(
-            "Update saved API key" if saved else "Save API key",
-            key=f"save_api_{provider}",
-            on_click=change_saved_key,
-            args=(provider, True, session_only),
-            use_container_width=True,
-            help=(
-                "Keep this key in this session until you refresh or forget it."
-                if session_only else "Remember this key in your computer's credential manager."
-            ),
-        )
-        if session_only:
-            st.caption("This key will stay in this session only. Refreshing clears it.")
-    if saved:
-        if not typed:
-            scope = "for this session" if session_only else "on this computer"
-            st.caption(f"Using the {provider} key saved {scope}.")
-        st.button(
-            "Forget saved key",
-            key=f"forget_api_{provider}",
-            on_click=change_saved_key,
-            args=(provider, False, session_only),
-            use_container_width=True,
-            help="Remove this provider's saved key and clear the typed key. Environment keys are unchanged.",
-        )
-    elif configured and not typed:
-        st.caption(f"{provider} key loaded from environment.")
+    secret = key_controls(provider, account, account_mode, configured)
     ready = bool(secret and model and model.strip())
     ai = st.toggle("Use AI", value=ready, disabled=not ready, key=f"ai_{provider}_{ready}")
     tutor = Tutor(provider, secret, model.strip()) if ai and ready else None
     if secret:
-        if typed:
-            test_col, clear_col = st.columns(2)
-        else:
-            test_col = st
-        if test_col.button(
+        if st.button(
             "Test connection",
             disabled=not tutor,
             use_container_width=True,
@@ -665,14 +717,6 @@ with st.sidebar:
                 st.error(f"{provider} · {exc}")
             except Exception:
                 st.error("Connection failed. Check the selected model and API key.")
-        if typed:
-            clear_col.button(
-                "Clear API key",
-                on_click=clear_key,
-                args=(provider,),
-                use_container_width=True,
-                help="Clear only the typed key. Any saved or environment key will be used again.",
-            )
     if tutor:
         st.success(f"AI enabled · {provider}")
         st.text(tutor.model)
@@ -689,7 +733,7 @@ with st.sidebar:
     k = st.slider("Passages per question", 2, 10, 5)
     st.divider()
 
-    st.caption("Download your work before refreshing. Refreshing clears session keys.")
+    st.caption("Download your study work before refreshing. Only saved account or device keys persist.")
 
 # Start without a demonstration transcript. Keep real lectures on reruns.
 if "index" not in s or s.get("title") == "Sample · How RAG works":
